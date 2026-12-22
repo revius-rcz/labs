@@ -56,26 +56,25 @@ List snapshots with `incus snapshot list pg-lab`. To **discard subsequent change
 
 ## Read the provisioning YAML
 
-The [YAML template](postgres-vm.yaml.in) is shared by every PostgreSQL VM. For each launch, the [host-side Python launcher](launch-pg-vm.py) substitutes the selected address, subnet prefix, gateway, and DNS server into the template. The VM name goes directly to `incus launch`.
+The [provisioning file](postgres-vm.yaml) holds settings shared by every VM. The host shell supplies the per-VM name and address to `incus launch`.
 
-| Template setting | Who uses it | What it does |
+| Setting | Who uses it | What it does |
 | --- | --- | --- |
-| `config.limits.cpu`, `config.limits.memory` | Incus | Allocate 2 virtual CPUs and 2 GiB of RAM. The root disk comes from the default profile. |
-| `devices.eth0` | Incus | Connect the NIC to `incusbr0`. Its `ipv4.address` registers the chosen address for this VM on the managed bridge. |
-| `cloud-init.network-config` | Ubuntu on first boot | Match the single VirtIO NIC, disable DHCPv4, and apply the static address/prefix, default route, and DNS server before package installation. The pipe after the key preserves the network YAML as multiline text. |
-| `cloud-init.user-data` and `#cloud-config` | cloud-init | Supply the guest’s provisioning instructions. The header identifies the embedded text as cloud-config. |
+| `config.limits.cpu`, `config.limits.memory` | Incus | Allocate 2 virtual CPUs and 2 GiB of RAM. The root disk and NIC come from the default profile. |
+| `config.cloud-init.user-data` | cloud-init | Read the indented `#cloud-config` text on first boot. The YAML pipe preserves line breaks. |
 | `package_update` and `packages` | cloud-init | Refresh APT and install the CA certificates and PostgreSQL repository setup helper. |
 | `runcmd` | Guest shell as root | Enable the PostgreSQL repository, install PostgreSQL 19, start the service, and run `createdb lab` as the Linux user `postgres`. |
 
-### Apply the template
+For a fresh VM, set `VM` to its name and `PG_IP` to a free IPv4 address on the bridge. The launch command uses the same address twice. The device option `-d "eth0,ipv4.address=$PG_IP"` registers it with Incus. The `cloud-init.network-config` option applies it to Ubuntu’s `enp5s0` with the subnet prefix, gateway, and DNS server. Follow the [direct launch example](postgresql.md#4-launch-directly-with-incus).
 
-Read the bridge address with `incus network get incusbr0 ipv4.address`. For a bridge at `10.50.0.1/24` with `10.50.0.21` free, an example launch is:
+## Delete an existing VM
+
+Deleting the VM permanently removes its root disk, the PostgreSQL data stored on it, and its Incus snapshots. To remove the existing `pg-lab`, run on the host:
 
 ```bash
-python3 launch-pg-vm.py pg-lab-02 10.50.0.21
-incus exec pg-lab-02 -- ip -4 route
-incus exec pg-lab-02 -- cloud-init status --wait
-incus exec pg-lab-02 -- pg_lsclusters
+VM=pg-lab
+incus stop "$VM"
+incus delete "$VM"
 ```
 
-Run the checks once the guest agent is ready. The launcher uses the bridge’s prefix and gateway. Its optional `--dns` argument overrides the resolver. Pick a fresh name and IP for each VM. Template edits take effect on a fresh launch, and the static address persists across guest reboots. [Step-by-step PostgreSQL guide](postgresql.md)
+If it is already stopped, run only the delete command. [Incus instance deletion](https://linuxcontainers.org/incus/docs/main/howto/instances_manage/#delete-an-instance)
