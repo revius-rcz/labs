@@ -1,6 +1,6 @@
 # Incus cheat sheet
 
-Run `incus` commands on your Ubuntu **host**. The examples use `pg-lab`, the VM from the [PostgreSQL provisioning guide](postgresql.md). Substitute your instance name if it differs.
+Run `incus` commands on your Ubuntu **host**. The examples use `pg-lab`, an example VM name. Substitute the name you created, such as `pg-lab-static` from the [PostgreSQL provisioning guide](postgresql.md).
 
 ## Enter the VM
 
@@ -56,52 +56,26 @@ List snapshots with `incus snapshot list pg-lab`. To **discard subsequent change
 
 ## Read the provisioning YAML
 
-This is `postgres-vm.yaml` from the [PostgreSQL guide](postgresql.md). The outer YAML configures the VM. The indented text beginning with `#cloud-config` configures Ubuntu inside it.
+The [YAML template](postgres-vm.yaml.in) is shared by every PostgreSQL VM. For each launch, the [host-side Python launcher](launch-pg-vm.py) substitutes the selected address, subnet prefix, gateway, and DNS server into the template. The VM name goes directly to `incus launch`.
 
-```yaml
-config:
-  limits.cpu: "2"
-  limits.memory: 2GiB
-  cloud-init.user-data: |
-    #cloud-config
-    package_update: true
-    packages:
-      - ca-certificates
-      - postgresql-common
-    runcmd:
-      - |
-        set -eu
-        export DEBIAN_FRONTEND=noninteractive
-        /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-        apt-get install -y postgresql-19
-        systemctl enable --now postgresql.service
-        systemctl start postgresql@19-main.service
-        runuser -u postgres -- createdb lab
-```
-
-| Setting | Who reads it | What it does |
+| Template setting | Who uses it | What it does |
 | --- | --- | --- |
-| `config` | Incus | Holds instance settings. In this lab the default profile supplies the root disk and network interface. |
-| `limits.cpu`, `limits.memory` | Incus | Give the VM 2 virtual CPUs and 2 GiB of RAM. The quotes around `"2"` keep the Incus setting a string. |
-| `cloud-init.user-data: \|` | Incus | Passes the indented lines to the guest as one string. The YAML pipe preserves line breaks. |
-| `#cloud-config` | cloud-init | Identifies the guest instructions as cloud-config. Keep it as the first line of the embedded text. |
-| `package_update: true`, `packages` | cloud-init | Refresh the APT index and install the listed prerequisites. `ca-certificates` supplies trusted CAs for HTTPS. `postgresql-common` supplies the repository setup helper. |
-| `runcmd` | cloud-init | Runs the indented shell script as root during first-boot provisioning. The inner pipe keeps the commands together in one shell. |
+| `config.limits.cpu`, `config.limits.memory` | Incus | Allocate 2 virtual CPUs and 2 GiB of RAM. The root disk comes from the default profile. |
+| `devices.eth0` | Incus | Connect the NIC to `incusbr0`. Its `ipv4.address` registers the chosen address for this VM on the managed bridge. |
+| `cloud-init.network-config` | Ubuntu on first boot | Match the single VirtIO NIC, disable DHCPv4, and apply the static address/prefix, default route, and DNS server before package installation. The pipe after the key preserves the network YAML as multiline text. |
+| `cloud-init.user-data` and `#cloud-config` | cloud-init | Supply the guest’s provisioning instructions. The header identifies the embedded text as cloud-config. |
+| `package_update` and `packages` | cloud-init | Refresh APT and install the CA certificates and PostgreSQL repository setup helper. |
+| `runcmd` | Guest shell as root | Enable the PostgreSQL repository, install PostgreSQL 19, start the service, and run `createdb lab` as the Linux user `postgres`. |
 
-The script uses `set -eu` to stop on a failed command or an unset variable. It selects a noninteractive package frontend, enables the PostgreSQL project’s APT repository, and installs the latest available PostgreSQL 19.x package.
+### Apply the template
 
-The two `systemctl` commands refer to related units. `postgresql.service` is the parent. Enabling it with `--now` also starts clusters configured for automatic startup. `postgresql@19-main.service` runs the specific `19/main` cluster. Its explicit start is redundant with the package defaults and harmless if the cluster is already running. Finally, `runuser` runs `createdb lab` as `postgres`. [PostgreSQL package notes on systemd](https://salsa.debian.org/postgresql/postgresql-common/-/blob/257/systemd/README.systemd)
-
-### Apply the file to a new VM
-
-From the host directory containing `postgres-vm.yaml`, choose an unused name and run:
+Read the bridge address with `incus network get incusbr0 ipv4.address`. For a bridge at `10.50.0.1/24` with `10.50.0.21` free, an example launch is:
 
 ```bash
-incus launch images:ubuntu/26.04/cloud pg-lab-02 --vm < postgres-vm.yaml
+python3 launch-pg-vm.py pg-lab-02 10.50.0.21
+incus exec pg-lab-02 -- ip -4 route
 incus exec pg-lab-02 -- cloud-init status --wait
 incus exec pg-lab-02 -- pg_lsclusters
 ```
 
-The launch command selects the image, instance name, and VM type. The host shell’s `<` passes the YAML file to Incus before first boot. If the guest agent is still starting, retry the status command. Look for `status: done` and an `online` PostgreSQL 19 cluster named `main`.
-
-Editing the host file affects future launches. Rebooting an existing VM keeps its data and does not replay this first-boot recipe. [Incus cloud-init documentation](https://linuxcontainers.org/incus/docs/main/cloud-init/)
+Run the checks once the guest agent is ready. The launcher uses the bridge’s prefix and gateway. Its optional `--dns` argument overrides the resolver. Pick a fresh name and IP for each VM. Template edits take effect on a fresh launch, and the static address persists across guest reboots. [Step-by-step PostgreSQL guide](postgresql.md)

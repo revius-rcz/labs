@@ -1,0 +1,38 @@
+config:
+  limits.cpu: "2"
+  limits.memory: 2GiB
+  cloud-init.network-config: |
+    version: 2
+    ethernets:
+      labnic:
+        match:
+          driver: virtio_net
+        dhcp4: false
+        addresses:
+          - "${IPV4}/${PREFIX}"
+        routes:
+          - to: default
+            via: "${GATEWAY}"
+        nameservers:
+          addresses: ["${DNS}"]
+  cloud-init.user-data: |
+    #cloud-config
+    package_update: true
+    packages:
+      - ca-certificates
+      - postgresql-common
+    runcmd:
+      - |
+        set -eu
+        export DEBIAN_FRONTEND=noninteractive
+        /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+        apt-get install -y postgresql-19
+        systemctl enable --now postgresql.service
+        systemctl start postgresql@19-main.service
+        runuser -u postgres -- createdb lab
+devices:
+  eth0:
+    type: nic
+    network: incusbr0
+    name: eth0
+    ipv4.address: "${IPV4}"
